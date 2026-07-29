@@ -1,0 +1,46 @@
+# Unity YAML assets — store as-is (no line-ending conversion)
+*.unity        text eol=lf
+*.unity.meta   text eol=lf
+*.asset        text eol=lf
+*.asset.meta   text eol=lf
+*.prefab       text eol=lf
+*.prefab.meta  text eol=lf
+*.mat          text eol=lf
+*.anim         text eol=lf
+*.controller   text eol=lf
+*.overrideController text eol=lf
+*.playable     text eol=lf
+
+# C# source
+*.cs           text eol=lf
+
+# Shaders
+*.hlsl         text eol=lf
+*.shader       text eol=lf
+*.shadergraph  text eol=lf
+*.shadersubgraph text eol=lf
+*.cginc        text eol=lf
+*.glsl         text eol=lf
+
+# Binary assets — never touch line endings
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.gif    binary
+*.bmp    binary
+*.tga    binary
+*.tiff   binary
+*.psd    binary
+*.webp   binary
+*.fbx    binary
+*.obj    binary
+*.wav    binary
+*.mp3    binary
+*.ogg    binary
+*.mp4    binary
+*.dll    binary
+*.so     binary
+*.pdb    binary
+*.ttf    binary
+*.otf    binary
+*.unitypackage binary
