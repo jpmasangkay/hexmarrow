@@ -12,23 +12,16 @@ using UnityEditor.SceneManagement;
 using GiLight2D;
 
 /// <summary>
-/// Fully automated dungeon generator.
-/// Run via:  Tools → Generate Tutorial Room
+/// Fully automated dungeon generator with high-contrast warm dark ambient, wall-mounted torches,
+/// transparent spike traps, Poisson-disk decor placement, dynamic Y-sorting, and URP atmosphere.
 ///
-/// Everything is created in code — no manual Inspector wiring needed.
-/// Algorithms:
-///   • BSP (Binary Space Partition) — room layout
-///   • Perlin Noise                 — floor detail tile scatter
-///   • Poisson Disk                 — torch / prop spacing
-///   • 3×3 Zone Grid               — enemy placement (outer zones only)
-///   • Dual Perlin Flicker          — TorchLight auto-attached per torch
+/// Run via: Tools -> Generate Tutorial Room
 /// </summary>
 public class GenerateTutorialRoom : EditorWindow
 {
     // ─────────────────────────────────────────────────────────────────────────
-    //  Asset Paths
+    // Asset Paths
     // ─────────────────────────────────────────────────────────────────────────
-
     private const string FloorWoodPath   = "Assets/Assets/Dungeon Tale/Assets/Tiles/Floor Wood.asset";
     private const string FloorDirtPath   = "Assets/Assets/Dungeon Tale/Assets/Tiles/Floor Dirt.asset";
     private const string FloorGreenPath  = "Assets/Assets/Dungeon Tale/Assets/Tiles/Floor Green.asset";
@@ -40,28 +33,25 @@ public class GenerateTutorialRoom : EditorWindow
     private const string TorchAsePath   = "Assets/Assets/Dungeon Tale/Assets/Animations/Torch.ase";
     private const string CoinAsePath    = "Assets/Assets/Dungeon Tale/Assets/Animations/Coin.ase";
     private const string SpikesAsePath  = "Assets/Assets/Dungeon Tale/Assets/Animations/Spikes.ase";
+    private const string SpikesPngPath  = "Assets/Assets/Dungeon Tale/Assets/Sprites/Spikes.png";
     private const string HeroSpritePath = "Assets/Assets/Dungeon Tale/Assets/Sprites/Hero.png";
     private const string AtlasPath      = "Assets/Assets/Dungeon Tale/Assets/Sprites/Atlas.png";
 
-    // GiLight2D integration — Unlit2D material makes sprites act as GI light emitters
-    private const string Unlit2DMatPath = "Assets/Assets/Dungeon Tale/Assets/Materials/Main.mat";
-    // Fallback: the sample Unlit material from GiLight2D samples
-    private const string GiUnlitMatPath = "Assets/Assets/LutLight2D/Samples/Data/Unlit2D.mat";
-
     // ─────────────────────────────────────────────────────────────────────────
-    //  Menu Entry
+    // Menu Entry
     // ─────────────────────────────────────────────────────────────────────────
-
     [MenuItem("Tools/Generate Tutorial Room")]
     public static void GenerateRoom()
     {
-        // ── Load Tiles ───────────────────────────────────────────────────────
+        // ── 0. Process Spike Trap & Floor Tile Texture Slicing ────────────────
+        ProcessSpikeSprites.ProcessSpikesTexture();
+        ProcessFloorSprites.ProcessFloorSlicing();
+
+        // ── 1. Load Tiles ────────────────────────────────────────────────────
         TileBase floorTile  = Load<TileBase>(FloorWoodPath);
         TileBase wallTile   = Load<TileBase>(WallTilePath);
         TileBase carpetTile = Load<TileBase>(CarpetTilePath);
         TileBase dirtTile   = Load<TileBase>(FloorDirtPath);
-        TileBase greenTile  = Load<TileBase>(FloorGreenPath);
-        TileBase redTile    = Load<TileBase>(FloorRedPath);
 
         if (floorTile == null || wallTile == null)
         {
@@ -69,16 +59,23 @@ public class GenerateTutorialRoom : EditorWindow
             return;
         }
 
-        // ── Load Atlas Sprites ───────────────────────────────────────────────
+        // ── 2. Load Atlas & Animation Assets ─────────────────────────────────
         var atlas    = AssetDatabase.LoadAllAssetsAtPath(AtlasPath).OfType<Sprite>().ToArray();
         var heroAse  = AssetDatabase.LoadAllAssetsAtPath(HeroAsePath);
         var torchAse = AssetDatabase.LoadAllAssetsAtPath(TorchAsePath);
         var coinAse  = AssetDatabase.LoadAllAssetsAtPath(CoinAsePath);
-        var spikesAse= AssetDatabase.LoadAllAssetsAtPath(SpikesAsePath);
+        
+        // Load Spikes PNG sprite sheet sub-assets reliably
+        var spikePngAssets = AssetDatabase.LoadAllAssetsAtPath(SpikesPngPath);
+        Sprite[] spikeSprites = spikePngAssets?.OfType<Sprite>().ToArray();
+        if (spikeSprites == null || spikeSprites.Length == 0)
+        {
+            spikeSprites = atlas.Where(s => s != null && (s.name.Contains("Spike") || s.name.Contains("Trap"))).ToArray();
+        }
 
-        Sprite heroSprite   = Load<Sprite>(HeroSpritePath);
+        Sprite heroSprite = Load<Sprite>(HeroSpritePath);
 
-        // Enemy sprite variants from atlas
+        // Enemy variants
         Sprite[] enemySprites = new[]
         {
             FindSprite(atlas, "Char_Slime"), FindSprite(atlas, "Char_Bat"),
@@ -86,45 +83,48 @@ public class GenerateTutorialRoom : EditorWindow
             FindSprite(atlas, "Char_Rat")
         }.Where(s => s != null).ToArray();
 
-        // Prop sprites from atlas
-        Sprite[] propSprites = new[]
+        // Props split into Paintings, Banners, Wall-Adjacent, and Floor Decor sets dynamically from Atlas
+        Sprite[] paintingSprites  = atlas.Where(s => s != null && (s.name.Contains("Painting") || s.name.Contains("Frame") || s.name.Contains("Plaque"))).ToArray();
+        Sprite[] bannerSprites    = atlas.Where(s => s != null && (s.name.Contains("Banner") || s.name.Contains("Rugs") || s.name.Contains("Curtain"))).ToArray();
+        Sprite[] wallPropSprites  = atlas.Where(s => s != null && (s.name.Contains("Web") || s.name.Contains("Candles"))).ToArray();
+        Sprite[] decalSprites     = atlas.Where(s => s != null && (s.name.Contains("Rune") || s.name.Contains("Pentagram") || s.name.Contains("Sigil") || s.name.Contains("Decal"))).ToArray();
+        Sprite[] floorPropSprites = atlas.Where(s => s != null && (s.name.StartsWith("Prop_Vase") || s.name.StartsWith("Prop_Skull") || s.name.StartsWith("Prop_Bone") || s.name.StartsWith("Prop_Env") || s.name.Contains("Chest")) && !s.name.Contains("Root")).ToArray();
+
+        if (floorPropSprites.Length == 0)
         {
-            FindSprite(atlas, "Prop_Vase_A"), FindSprite(atlas, "Prop_Vase_B"),
-            FindSprite(atlas, "Prop_Skull"),  FindSprite(atlas, "Prop_Bone"),
-            FindSprite(atlas, "Prop_Web")
-        }.Where(s => s != null).ToArray();
+            floorPropSprites = atlas.Where(s => s != null && s.name.StartsWith("Prop_")).ToArray();
+        }
 
-        Sprite chestSprite  = FindSprite(atlas, "Env_Chess_A");
-        Sprite potionSprite = FindSprite(atlas, "Item_Poition_Red");
+        // ── 3. Build / Update Animator Controllers ───────────────────────────
+        RuntimeAnimatorController heroController   = BuildHeroController(heroAse);
+        RuntimeAnimatorController torchController  = BuildSimpleLoopController(torchAse,  "Assets/TorchGenerated.controller");
+        RuntimeAnimatorController coinController   = BuildSpinLoopController(coinAse,     "Assets/CoinGenerated.controller");
+        RuntimeAnimatorController spikesController = BuildSpikesController(spikePngAssets, "Assets/SpikesGenerated.controller");
+        RuntimeAnimatorController enemyController  = BuildEnemyController(heroAse,        "Assets/EnemyGenerated.controller");
 
-        // ── Build / Update Animator Controllers ─────────────────────────────
-        RuntimeAnimatorController heroController  = BuildHeroController(heroAse);
-        RuntimeAnimatorController torchController = BuildSimpleLoopController(torchAse,  "Assets/TorchGenerated.controller");
-        RuntimeAnimatorController coinController  = BuildSimpleLoopController(coinAse,   "Assets/CoinGenerated.controller");
-        RuntimeAnimatorController spikesController= BuildSpikesController(spikesAse,     "Assets/SpikesGenerated.controller");
-        RuntimeAnimatorController enemyController = BuildEnemyController(heroAse,        "Assets/EnemyGenerated.controller");
-
-        // ── Tear Down Old Room ───────────────────────────────────────────────
+        // ── 4. Tear Down Old Room ─────────────────────────────────────────────
         var existing = GameObject.Find("Tutorial Room");
         if (existing != null) Undo.DestroyObjectImmediate(existing);
 
-        // ── Create Hierarchy ─────────────────────────────────────────────────
-        //   Tutorial Room
-        //   └── Grid
-        //       ├── Floor        (sortingOrder -10)
-        //       ├── FloorDetail  (sortingOrder  -9)   ← auto-created here
-        //       └── Walls        (sortingOrder  -5)
-
+        // ── 5. Create Hierarchy & Tilemaps ────────────────────────────────────
         GameObject roomRoot = new GameObject("Tutorial Room");
         Undo.RegisterCreatedObjectUndo(roomRoot, "Generate Tutorial Room");
 
         var gridObj = CreateChild<Grid>(roomRoot, "Grid");
 
-        Tilemap floorMap  = AddTilemap(gridObj.gameObject, "Floor",       -10, Load<Material>("Assets/Assets/Dungeon Tale/Assets/Materials/Main.mat"));
-        Tilemap detailMap = AddTilemap(gridObj.gameObject, "FloorDetail",  -9,  Load<Material>("Assets/Assets/Dungeon Tale/Assets/Materials/Main.mat"));
-        Tilemap wallMap   = AddTilemap(gridObj.gameObject, "Walls",        -5,  Load<Material>("Assets/Assets/Dungeon Tale/Assets/Materials/Main.mat"));
+        Tilemap floorMap  = AddTilemap(gridObj.gameObject, "Floor",       -10, null);
+        Tilemap detailMap = AddTilemap(gridObj.gameObject, "FloorDetail",  -9,  null);
+        Tilemap wallMap   = AddTilemap(gridObj.gameObject, "Walls",        -5,  null);
 
-        // ── BSP Procedural Layout ────────────────────────────────────────────
+        // Add 2D continuous merged polygon physics collider to dungeon walls
+        var wallCol = wallMap.gameObject.AddComponent<TilemapCollider2D>();
+        var wallComp = wallMap.gameObject.AddComponent<CompositeCollider2D>();
+        wallComp.geometryType = CompositeCollider2D.GeometryType.Polygons;
+        wallCol.compositeOperation = Collider2D.CompositeOperation.Merge;
+        var wallRb = wallMap.GetComponent<Rigidbody2D>();
+        if (wallRb != null) wallRb.bodyType = RigidbodyType2D.Static;
+
+        // ── 6. BSP Procedural Layout ──────────────────────────────────────────
         const int W = 52, H = 52;
         char[,] map   = new char[W, H];
         bool[,] carpet= new bool[W, H];
@@ -136,7 +136,7 @@ public class GenerateTutorialRoom : EditorWindow
         var rooms = new List<RectInt>();
         BSP(rng, rooms, new RectInt(2, 2, W - 4, H - 4), minPartition: 10, maxRooms: 14);
 
-        // Paint floors
+        // Paint room floors
         foreach (var r in rooms)
             for (int x = r.x; x < r.x + r.width; x++)
                 for (int y = r.y; y < r.y + r.height; y++)
@@ -157,15 +157,14 @@ public class GenerateTutorialRoom : EditorWindow
                             if (map[x+nx, y+ny] == ' ')
                                 map[x+nx, y+ny] = '#';
 
-        // Place entities using zone-grid + carpet logic
-        bool playerPlaced = false;
-        var usedCells = new HashSet<Vector2Int>();
+        // Place Player Spawn 'S' in first room centre
+        Vector2Int spawnCell = new Vector2Int(rooms[0].x + rooms[0].width / 2, rooms[0].y + rooms[0].height / 2);
+        map[spawnCell.x, spawnCell.y] = 'S';
+        Vector3 playerSpawnWorldPos = new Vector3(spawnCell.x - W/2, spawnCell.y - H/2, 0f);
 
-        for (int i = 0; i < rooms.Count; i++)
+        // Carpet in room centers
+        foreach (var r in rooms)
         {
-            RectInt r = rooms[i];
-
-            // Carpet: 3x3 centre of each large room
             if (r.width >= 7 && r.height >= 7)
             {
                 int cx = r.x + r.width / 2, cy = r.y + r.height / 2;
@@ -174,26 +173,136 @@ public class GenerateTutorialRoom : EditorWindow
                         if (InBounds(cx+dx, cy+dy, W, H) && map[cx+dx, cy+dy] == '.')
                             carpet[cx+dx, cy+dy] = true;
             }
-
-            if (!playerPlaced)
-            {
-                map[r.x + r.width / 2, r.y + r.height / 2] = 'S';
-                playerPlaced = true;
-            }
-            else
-            {
-                // Zone-grid enemies: place in outer zones only
-                PlaceZoneEntities(map, r, rng, 'E', 'T', 'I', usedCells);
-            }
-
-            // Torches: 2 per corner of the top wall
-            TrySet(map, r.x + 1,           r.y + r.height - 1, 'L', usedCells);
-            TrySet(map, r.x + r.width - 2, r.y + r.height - 1, 'L', usedCells);
-            if (r.width > 8)
-                TrySet(map, r.x + r.width / 2, r.y + r.height - 1, 'L', usedCells);
         }
 
-        // ── Render map to tilemaps + spawn objects ───────────────────────────
+        // ── 7. Algorithmic Entity & Wall Decor Placement ─────────────────────────
+        var placedPositions = new List<Vector2> { new Vector2(playerSpawnWorldPos.x, playerSpawnWorldPos.y) };
+        int lastPropIdx = -1;
+
+        for (int i = 0; i < rooms.Count; i++)
+        {
+            RectInt r = rooms[i];
+            Vector2 roomOrigin = new Vector2(r.x - W/2, r.y - H/2);
+            int topY  = r.y + r.height - 1;
+            int wallY = topY + 1;
+
+            // 1. Wall Paintings ('P'): mount 1 framed painting on solid north wall per room
+            bool placedPainting = false;
+            for (int x = r.x + 3; x < r.x + r.width - 3; x++)
+            {
+                if (placedPainting) break;
+                if (InBounds(x, topY, W, H) && map[x, topY] == '.' &&
+                    InBounds(x, wallY, W, H) && map[x, wallY] == '#' &&
+                    InBounds(x-1, wallY, W, H) && map[x-1, wallY] == '#' &&
+                    InBounds(x+1, wallY, W, H) && map[x+1, wallY] == '#')
+                {
+                    map[x, topY] = 'P';
+                    placedPainting = true;
+                }
+            }
+
+            // 2. Wall Banners ('B'): mount 1 red tapestry/banner on north wall
+            bool placedBanner = false;
+            for (int x = r.x + 2; x < r.x + r.width - 2; x++)
+            {
+                if (placedBanner) break;
+                if (map[x, topY] == 'P') continue;
+                if (InBounds(x, topY, W, H) && map[x, topY] == '.' &&
+                    InBounds(x, wallY, W, H) && map[x, wallY] == '#')
+                {
+                    map[x, topY] = 'B';
+                    placedBanner = true;
+                }
+            }
+
+            // 4. Wall-mounted Torch ('L'): mount 1 torch centered on solid north wall face per room
+            int midX = r.x + r.width / 2;
+            if (InBounds(midX, topY, W, H) && map[midX, topY] == '.' &&
+                InBounds(midX, wallY, W, H) && map[midX, wallY] == '#' &&
+                InBounds(midX - 1, wallY, W, H) && map[midX - 1, wallY] == '#' &&
+                InBounds(midX + 1, wallY, W, H) && map[midX + 1, wallY] == '#')
+            {
+                Vector2 torchPos = new Vector2(midX - W/2, wallY - H/2 - 0.15f);
+                map[midX, topY] = 'L';
+                placedPositions.Add(torchPos);
+            }
+
+            // 5. Wall Corner Cobwebs ('W')
+            if (InBounds(r.x + 1, topY, W, H) && map[r.x + 1, topY] == '.')
+                map[r.x + 1, topY] = 'W';
+            if (InBounds(r.x + r.width - 2, topY, W, H) && map[r.x + r.width - 2, topY] == '.')
+                map[r.x + r.width - 2, topY] = 'W';
+
+            // 6. Floor Arcane Sigils / Pentagrams ('R') in room center
+            int roomCX = r.x + r.width / 2;
+            int roomCY = r.y + r.height / 2;
+            if (InBounds(roomCX, roomCY, W, H) && map[roomCX, roomCY] == '.' && rng.Next(2) == 0)
+                map[roomCX, roomCY] = 'R';
+
+            // 7. Corner Clutter Clusters ('Q') in 2 corners per room
+            Vector2Int[] corners = {
+                new Vector2Int(r.x + 1, r.y + 1),
+                new Vector2Int(r.x + r.width - 2, r.y + 1)
+            };
+            foreach (var corner in corners)
+            {
+                if (InBounds(corner.x, corner.y, W, H) && map[corner.x, corner.y] == '.')
+                    map[corner.x, corner.y] = 'Q';
+            }
+
+            // 8. Guaranteed 1x3 Horizontal Floor Spike Trap Strip ('T') per room
+            int trapX = r.x + r.width / 2;
+            int trapY = r.y + 2;
+            if (InBounds(trapX, trapY, W, H) && map[trapX, trapY] == '.')
+            {
+                map[trapX, trapY] = 'T';
+                placedPositions.Add(new Vector2(trapX - W/2, trapY - H/2));
+
+                if (InBounds(trapX - 1, trapY, W, H) && map[trapX - 1, trapY] == '.')
+                {
+                    map[trapX - 1, trapY] = 'T';
+                    placedPositions.Add(new Vector2((trapX - 1) - W/2, trapY - H/2));
+                }
+                if (InBounds(trapX + 1, trapY, W, H) && map[trapX + 1, trapY] == '.')
+                {
+                    map[trapX + 1, trapY] = 'T';
+                    placedPositions.Add(new Vector2((trapX + 1) - W/2, trapY - H/2));
+                }
+            }
+
+            // Poisson Disk Scatter for Enemies, Traps, Props & Coins inside room
+            List<Vector2> samples = PoissonDiskSampler.Sample(roomOrigin, r.width, r.height, minDist: 2.5f, seed: rng.Next());
+            int entityCounter = 0;
+
+            foreach (var p in samples)
+            {
+                int gridX = Mathf.RoundToInt(p.x) + W/2;
+                int gridY = Mathf.RoundToInt(p.y) + H/2;
+
+                if (!InBounds(gridX, gridY, W, H) || map[gridX, gridY] != '.') continue;
+                Vector2 cellCenter = new Vector2(gridX - W/2, gridY - H/2);
+
+                if (!IsFarEnough(cellCenter, placedPositions, 2.2f)) continue;
+
+                // Enforce safety radius away from player spawn
+                bool isNearSpawn = Vector2.Distance(cellCenter, new Vector2(playerSpawnWorldPos.x, playerSpawnWorldPos.y)) < 5.0f;
+
+                char entityType;
+                int pick = entityCounter % 4;
+
+                if (pick == 0 && IsSafeEnemyCell(map, gridX, gridY)) entityType = 'E'; // Enemy (1+ cell away from walls)
+                else if (pick == 1 && !isNearSpawn && IsInnerFloorCell(map, gridX, gridY)) entityType = 'T'; // Spike Trap
+                else if (pick == 2) entityType = 'I'; // Prop Item
+                else entityType = 'C'; // Coin
+
+                map[gridX, gridY] = entityType;
+                placedPositions.Add(cellCenter);
+
+                entityCounter++;
+            }
+        }
+
+        // ── 8. Render Tilemaps & Spawn GameObjects ────────────────────────────
         var decorRoot = new GameObject("--- Decorations ---");
         decorRoot.transform.SetParent(roomRoot.transform);
 
@@ -213,52 +322,75 @@ public class GenerateTutorialRoom : EditorWindow
                     continue;
                 }
 
-                // Corridor — paint floor tile
                 if (c == '-')
                 {
                     floorMap.SetTile(cellPos, dirtTile ?? floorTile);
-
-                    // Scatter torches sparingly along corridors — every 9 tiles to avoid over-brightening
-                    if (InBounds(x, y, W, H) && (x + y) % 9 == 0)
-                        SpawnTorch(worldPos, decorRoot.transform, torchAse, torchController);
-
                     continue;
                 }
 
-                // Normal floor
+                // Main Floor
                 floorMap.SetTile(cellPos, floorTile);
 
-                // Detail layer: carpet > Perlin noise
+                // Detail layer: carpet overlay
                 if (carpet[x, y] && carpetTile != null)
                 {
                     detailMap.SetTile(cellPos, carpetTile);
                 }
-                else
-                {
-                    float n = Mathf.PerlinNoise((x + 37) * 0.28f, (y + 13) * 0.28f);
-                    if      (n > 0.80f && greenTile != null) detailMap.SetTile(cellPos, greenTile);
-                    else if (n > 0.72f && redTile   != null) detailMap.SetTile(cellPos, redTile);
-                }
 
-                // Spawn GameObjects
+                // Spawn GameObjects with Dynamic Y-Sorting
                 switch (c)
                 {
                     case 'S':
                         SpawnPlayer(worldPos, decorRoot.transform, heroSprite, heroController);
                         break;
                     case 'L':
-                        SpawnTorch(worldPos, decorRoot.transform, torchAse, torchController);
+                        // Mount torch on wall tile (y + 1) face
+                        Vector3 torchWallPos = new Vector3(cellPos.x, cellPos.y + 1f - 0.15f, 0f);
+                        SpawnTorch(torchWallPos, decorRoot.transform, torchAse, torchController);
+                        break;
+                    case 'P':
+                        if (paintingSprites.Length > 0)
+                        {
+                            Vector3 pWallPos = new Vector3(cellPos.x, cellPos.y + 1f - 0.12f, 0f);
+                            SpawnWallPainting(pWallPos, decorRoot.transform, paintingSprites[rng.Next(paintingSprites.Length)]);
+                        }
+                        break;
+                    case 'B':
+                        if (bannerSprites.Length > 0)
+                        {
+                            Vector3 bWallPos = new Vector3(cellPos.x, cellPos.y + 1f - 0.25f, 0f);
+                            SpawnWallPainting(bWallPos, decorRoot.transform, bannerSprites[rng.Next(bannerSprites.Length)]);
+                        }
+                        break;
+                    case 'R':
+                        if (decalSprites.Length > 0)
+                        {
+                            SpawnFloorDecal(worldPos, decorRoot.transform, decalSprites[rng.Next(decalSprites.Length)]);
+                        }
+                        break;
+                    case 'W':
+                        if (wallPropSprites.Length > 0)
+                        {
+                            var webSprite = wallPropSprites.FirstOrDefault(s => s.name.Contains("Web")) ?? wallPropSprites[0];
+                            Vector3 wWallPos = new Vector3(cellPos.x, cellPos.y + 1f - 0.2f, 0f);
+                            SpawnWallPainting(wWallPos, decorRoot.transform, webSprite);
+                        }
                         break;
                     case 'E':
                         if (enemySprites.Length > 0)
                             SpawnEnemy(worldPos, decorRoot.transform, enemySprites[rng.Next(enemySprites.Length)], enemyController);
                         break;
-                    case 'T': // spike trap
-                        SpawnSpike(worldPos, decorRoot.transform, spikesAse, spikesController);
+                    case 'T':
+                        SpawnSpike(worldPos, decorRoot.transform, spikeSprites, spikesController);
                         break;
-                    case 'I': // item / prop
-                        if (propSprites.Length > 0)
-                            SpawnProp(worldPos, decorRoot.transform, propSprites[rng.Next(propSprites.Length)]);
+                    case 'I':
+                        if (floorPropSprites.Length > 0)
+                        {
+                            int propIdx = rng.Next(floorPropSprites.Length);
+                            if (propIdx == lastPropIdx && floorPropSprites.Length > 1) propIdx = (propIdx + 1) % floorPropSprites.Length;
+                            lastPropIdx = propIdx;
+                            SpawnProp(worldPos, decorRoot.transform, floorPropSprites[propIdx]);
+                        }
                         break;
                     case 'C':
                         if (coinAse.Length > 0)
@@ -268,25 +400,255 @@ public class GenerateTutorialRoom : EditorWindow
             }
         }
 
-        // ── Global Lighting ───────────────────────────────────────────────────
-        SetupLighting(roomRoot.transform);
+        // ── 9. Authoritative Lighting & Post-Processing Passes ────────────────
+        DungeonLightingSetup.Setup();
 
-        // ── Camera background ─────────────────────────────────────────────────
+        // Camera Background
         if (Camera.main != null)
             Camera.main.backgroundColor = new Color(0.04f, 0.03f, 0.08f);
 
-        // ── GiLight2D + LutLight2D full lighting stack ────────────────────────
-        // Injects GiLight2D renderer feature, creates GiLightVol profile,
-        // and adds a global Volume to the scene — fully automatic.
-        DungeonLightingSetup.Setup();
-
         EditorSceneManager.MarkSceneDirty(EditorSceneManager.GetActiveScene());
-        Debug.Log($"[GenerateTutorialRoom] Done — {rooms.Count} rooms, GiLight2D active, TorchLight on every torch.");
+        Debug.Log($"[GenerateTutorialRoom] ✓ Dungeon Room generated successfully — {rooms.Count} rooms with high contrast dark warm ambient & transparent traps.");
     }
 
-    // ═════════════════════════════════════════════════════════════════════════
-    //  BSP + Layout helpers
-    // ═════════════════════════════════════════════════════════════════════════
+    // Helper: Verify cell is an open interior floor with 8-neighbor clearance away from wall tiles '#'
+    private static bool IsInnerFloorCell(char[,] map, int x, int y)
+    {
+        int W = map.GetLength(0), H = map.GetLength(1);
+        if (x < 1 || x >= W - 1 || y < 1 || y >= H - 1) return false;
+        if (map[x, y] != '.') return false;
+
+        // Ensure cell is open floor '.' and not directly below a north wall face '#'
+        if (y + 1 < H && map[x, y + 1] == '#') return false;
+
+        return true;
+    }
+
+    private static bool IsSafeEnemyCell(char[,] map, int x, int y)
+    {
+        int W = map.GetLength(0), H = map.GetLength(1);
+        if (x < 2 || x >= W - 2 || y < 2 || y >= H - 2) return false;
+        if (map[x, y] != '.') return false;
+
+        // Enemy must be at least 1 full cell away from north walls, south walls, east walls, and west walls
+        if (map[x, y + 1] == '#' || map[x, y - 1] == '#' || map[x + 1, y] == '#' || map[x - 1, y] == '#' || (y + 2 < H && map[x, y + 2] == '#'))
+            return false;
+
+        return true;
+    }
+
+    private static bool IsFarEnough(Vector2 pos, List<Vector2> list, float minDist)
+    {
+        foreach (var p in list)
+            if (Vector2.Distance(pos, p) < minDist) return false;
+        return true;
+    }
+
+    private static void SpawnPlayer(Vector3 pos, Transform parent, Sprite sprite, RuntimeAnimatorController controller)
+    {
+        if (sprite == null) return;
+
+        var go = new GameObject("Hero");
+        go.transform.SetParent(parent);
+        go.transform.position = pos;
+
+        try { go.tag = "Player"; } catch { }
+
+        var sr = go.AddComponent<SpriteRenderer>();
+        sr.sprite = sprite;
+
+        var ySort = go.AddComponent<DynamicYSort>();
+        ySort.precision = 100;
+
+        var rb = go.AddComponent<Rigidbody2D>();
+        rb.bodyType = RigidbodyType2D.Dynamic;
+        rb.gravityScale = 0f;
+        rb.freezeRotation = true;
+        rb.collisionDetectionMode = CollisionDetectionMode2D.Continuous;
+
+        var col = go.AddComponent<CapsuleCollider2D>();
+        col.size = new Vector2(0.6f, 0.8f);
+
+        go.AddComponent<PlayerController>();
+        var anim = go.GetComponent<Animator>();
+        if (anim != null && controller != null) anim.runtimeAnimatorController = controller;
+    }
+
+    private static void SpawnTorch(Vector3 pos, Transform parent, Object[] aseAssets, RuntimeAnimatorController controller)
+    {
+        var go = new GameObject("Torch");
+        go.transform.SetParent(parent);
+        go.transform.position = pos;
+
+        var sr = go.AddComponent<SpriteRenderer>();
+        var firstSprite = aseAssets?.OfType<Sprite>().FirstOrDefault();
+        if (firstSprite != null) sr.sprite = firstSprite;
+
+        var ySort = go.AddComponent<DynamicYSort>();
+        ySort.sortingOffset = 15; // Wall mounted visual priority
+        ySort.isStatic = true;
+
+        var anim = go.AddComponent<Animator>();
+        if (controller != null) anim.runtimeAnimatorController = controller;
+
+        // Attach Light2D & TorchFlicker DIRECTLY to Torch object (no nested child object)
+        var light2D = go.AddComponent<Light2D>();
+        light2D.lightType             = Light2D.LightType.Point;
+        light2D.pointLightOuterRadius = 4.0f;
+        light2D.pointLightInnerRadius = 0.3f;
+        light2D.intensity             = 1.05f;
+        light2D.color                 = new Color(1f, 0.68f, 0.18f, 1f);
+        light2D.shadowsEnabled        = true;
+        light2D.shadowIntensity       = 0.65f;
+
+        go.AddComponent<TorchFlicker>();
+    }
+
+    private static void SpawnWallPainting(Vector3 pos, Transform parent, Sprite sprite)
+    {
+        if (sprite == null) return;
+        var go = new GameObject("Painting_" + sprite.name);
+        go.transform.SetParent(parent);
+        go.transform.position = pos;
+
+        var sr = go.AddComponent<SpriteRenderer>();
+        sr.sprite = sprite;
+        sr.sortingLayerName = "Default";
+        sr.sortingOrder = 2; // Mounted on brick wall face
+    }
+
+    private static void SpawnFloorDecal(Vector3 pos, Transform parent, Sprite sprite)
+    {
+        if (sprite == null) return;
+        var go = new GameObject("FloorDecal_" + sprite.name);
+        go.transform.SetParent(parent);
+        go.transform.position = pos;
+
+        var sr = go.AddComponent<SpriteRenderer>();
+        sr.sprite = sprite;
+        sr.sortingLayerName = "Default";
+        sr.sortingOrder = -9; // Rendered flat on top of floor tiles
+    }
+
+    private static void SpawnSideWallChain(Vector3 pos, Transform parent, Sprite sprite, float zRotation)
+    {
+        if (sprite == null) return;
+        var go = new GameObject("Chain_" + sprite.name);
+        go.transform.SetParent(parent);
+        go.transform.position = pos;
+        go.transform.localEulerAngles = new Vector3(0f, 0f, zRotation);
+
+        var sr = go.AddComponent<SpriteRenderer>();
+        sr.sprite = sprite;
+        sr.sortingLayerName = "Default";
+        sr.sortingOrder = 2; // Wall face decor layer
+    }
+
+    private static void SpawnEnemy(Vector3 pos, Transform parent, Sprite sprite, RuntimeAnimatorController controller)
+    {
+        if (sprite == null) return;
+
+        var go = new GameObject("Enemy_" + sprite.name);
+        go.transform.SetParent(parent);
+        go.transform.position = pos;
+
+        var sr = go.AddComponent<SpriteRenderer>();
+        sr.sprite = sprite;
+
+        var ySort = go.AddComponent<DynamicYSort>();
+        ySort.precision = 100;
+
+        var rb = go.AddComponent<Rigidbody2D>();
+        rb.bodyType = RigidbodyType2D.Dynamic;
+        rb.gravityScale = 0f;
+        rb.freezeRotation = true;
+        rb.collisionDetectionMode = CollisionDetectionMode2D.Continuous;
+
+        var col = go.AddComponent<BoxCollider2D>();
+        col.size = new Vector2(0.5f, 0.5f);
+        col.offset = new Vector2(0f, -0.1f);
+
+        go.AddComponent<Enemy>();
+        var anim = go.GetComponent<Animator>();
+        if (anim != null && controller != null) anim.runtimeAnimatorController = controller;
+    }
+
+    private static void SpawnSpike(Vector3 pos, Transform parent, Sprite[] spikeSprites, RuntimeAnimatorController controller)
+    {
+        var go = new GameObject("Spike");
+        go.transform.SetParent(parent);
+        go.transform.position = pos;
+
+        var sr = go.AddComponent<SpriteRenderer>();
+        if (spikeSprites != null && spikeSprites.Length > 0)
+        {
+            sr.sprite = spikeSprites.Length >= 4 ? spikeSprites[3] : spikeSprites[0];
+        }
+
+        // Fixed floor detail layer sorting (order -8) for seamless contiguous traps
+        sr.sortingLayerName = "Default";
+        sr.sortingOrder = -8;
+
+        var col = go.AddComponent<BoxCollider2D>();
+        col.isTrigger = true;
+        col.size = new Vector2(0.8f, 0.8f);
+
+        var anim = go.AddComponent<Animator>();
+        if (controller != null) anim.runtimeAnimatorController = controller;
+        go.AddComponent<SpikeTrap>();
+    }
+
+    private static void SpawnProp(Vector3 pos, Transform parent, Sprite sprite)
+    {
+        var go = new GameObject("Prop_" + sprite.name);
+        go.transform.SetParent(parent);
+        go.transform.position = pos;
+
+        var sr = go.AddComponent<SpriteRenderer>();
+        sr.sprite = sprite;
+
+        var ySort = go.AddComponent<DynamicYSort>();
+        ySort.isStatic = true;
+
+        if (sprite.name.Contains("Web") || sprite.name.Contains("Root"))
+        {
+            go.AddComponent<PropAmbientSway>();
+        }
+
+        // Attach ground-base 2D physics collider for solid obstacles
+        if (sprite.name.Contains("Vase") || sprite.name.Contains("Env") || sprite.name.Contains("Candles") || sprite.name.Contains("Pillar") || sprite.name.Contains("Statue"))
+        {
+            var col = go.AddComponent<CircleCollider2D>();
+            col.radius = 0.3f;
+            col.offset = new Vector2(0f, -0.15f);
+        }
+    }
+
+    private static void SpawnCoin(Vector3 pos, Transform parent, Object[] aseAssets, RuntimeAnimatorController controller)
+    {
+        if (aseAssets == null || aseAssets.Length == 0) return;
+
+        var go = new GameObject("Coin");
+        go.transform.SetParent(parent);
+        go.transform.position = pos;
+
+        var sr = go.AddComponent<SpriteRenderer>();
+        var firstSprite = aseAssets.OfType<Sprite>().FirstOrDefault();
+        if (firstSprite != null) sr.sprite = firstSprite;
+
+        var ySort = go.AddComponent<DynamicYSort>();
+        ySort.sortingOffset = -10;
+        ySort.isStatic = true;
+
+        var col = go.AddComponent<CircleCollider2D>();
+        col.isTrigger = true;
+        col.radius = 0.3f;
+
+        var anim = go.AddComponent<Animator>();
+        if (controller != null) anim.runtimeAnimatorController = controller;
+
+        go.AddComponent<Coin>();
+    }
 
     private static void BSP(System.Random rng, List<RectInt> rooms, RectInt region, int minPartition, int maxRooms)
     {
@@ -302,7 +664,6 @@ public class GenerateTutorialRoom : EditorWindow
 
             if (!canH && !canV)
             {
-                // Leaf — carve a room
                 int rw = rng.Next(minRoom, Mathf.Min(maxRoom, p.width  - 2) + 1);
                 int rh = rng.Next(minRoom, Mathf.Min(maxRoom, p.height - 2) + 1);
                 int rx = p.x + rng.Next(1, p.width  - rw);
@@ -344,247 +705,6 @@ public class GenerateTutorialRoom : EditorWindow
         }
     }
 
-    /// <summary>
-    /// Place enemies (E), spike traps (T), and items (I) using 3×3 zone grid.
-    /// Only outer 8 zones are used (never the centre zone 4).
-    /// </summary>
-    private static void PlaceZoneEntities(char[,] map, RectInt r, System.Random rng,
-        char enemyChar, char trapChar, char itemChar, HashSet<Vector2Int> used)
-    {
-        int[] outerZones = { 0, 1, 2, 3, 5, 6, 7, 8 };
-        Shuffle(rng, outerZones);
-
-        int zw = Mathf.Max(1, r.width  / 3);
-        int zh = Mathf.Max(1, r.height / 3);
-        int placed = 0;
-
-        foreach (int z in outerZones)
-        {
-            if (placed >= 3) break;
-
-            int zx = r.x + (z % 3) * zw + zw / 2;
-            int zy = r.y + (z / 3) * zh + zh / 2;
-
-            if (!InBounds(zx, zy, map.GetLength(0), map.GetLength(1))) continue;
-            if (map[zx, zy] != '.') continue;
-            var cell = new Vector2Int(zx, zy);
-            if (used.Contains(cell)) continue;
-
-            // Alternate entity type per zone
-            char entity = (placed % 3 == 0) ? enemyChar
-                         :(placed % 3 == 1) ? trapChar
-                                            : itemChar;
-
-            map[zx, zy] = entity;
-            used.Add(cell);
-            placed++;
-        }
-
-        // Scatter a coin
-        int cx = r.x + rng.Next(1, r.width - 1);
-        int cy = r.y + rng.Next(1, r.height - 1);
-        if (InBounds(cx, cy, map.GetLength(0), map.GetLength(1)) && map[cx, cy] == '.')
-            map[cx, cy] = 'C';
-    }
-
-    // ═════════════════════════════════════════════════════════════════════════
-    //  Spawners
-    // ═════════════════════════════════════════════════════════════════════════
-
-    private static void SpawnPlayer(Vector3 pos, Transform parent, Sprite sprite,
-        RuntimeAnimatorController controller)
-    {
-        if (sprite == null) return;
-
-        var go = new GameObject("Hero");
-        go.transform.SetParent(parent);
-        go.transform.position = pos;
-
-        // Set tag safely — falls back to Untagged if "Player" tag not defined
-        try { go.tag = "Player"; } catch { }
-
-        // SpriteRenderer, Rigidbody2D, CapsuleCollider2D added first
-        var sr = go.AddComponent<SpriteRenderer>();
-        sr.sprite = sprite;
-        sr.sortingOrder = 10;
-
-        var rb = go.AddComponent<Rigidbody2D>();
-        rb.bodyType = RigidbodyType2D.Dynamic;
-        rb.gravityScale = 0f;
-        rb.freezeRotation = true;
-        rb.collisionDetectionMode = CollisionDetectionMode2D.Continuous;
-
-        var col = go.AddComponent<CapsuleCollider2D>();
-        col.size = new Vector2(0.6f, 0.8f);
-
-        // AddComponent<PlayerController> triggers RequireComponent to auto-inject Animator.
-        // Then GetComponent retrieves that exact instance to assign the controller.
-        go.AddComponent<PlayerController>();
-        var anim = go.GetComponent<Animator>();
-        if (anim != null && controller != null) anim.runtimeAnimatorController = controller;
-    }
-
-    private static void SpawnTorch(Vector3 pos, Transform parent,
-        Object[] aseAssets, RuntimeAnimatorController controller)
-    {
-        var go = new GameObject("Torch");
-        go.transform.SetParent(parent);
-        go.transform.position = pos;
-
-        var sr = go.AddComponent<SpriteRenderer>();
-        sr.sortingOrder = 7;
-
-        // Find first sprite frame from the .ase assets
-        var firstSprite = aseAssets?.OfType<Sprite>().FirstOrDefault();
-        if (firstSprite != null) sr.sprite = firstSprite;
-
-        // Keep default sprite material — the child Light2D handles all illumination.
-        // Using Unlit here would make the sprite a pure-white GI emitter, flooding the scene.
-
-        var anim = go.AddComponent<Animator>();
-        if (controller != null) anim.runtimeAnimatorController = controller;
-
-        // ── Child Light2D for URP 2D lighting (works alongside GiLight2D) ────
-        var lightGO = new GameObject("TorchLight2D");
-        lightGO.transform.SetParent(go.transform, false);
-        lightGO.transform.localPosition = new Vector3(0f, 0.4f, 0f);
-
-        var light2D = lightGO.AddComponent<Light2D>();
-        light2D.lightType             = Light2D.LightType.Point;
-        light2D.pointLightOuterRadius = 5.5f;   // wide enough to fill a room corner
-        light2D.pointLightInnerRadius = 0f;
-        light2D.intensity             = 1.4f;   // punchy against the dark global
-        light2D.color                 = new Color(1f, 0.68f, 0.18f, 1f); // rich amber-gold
-        light2D.falloffIntensity      = 0.85f;  // steep falloff — crisp halo edge
-        light2D.shadowsEnabled        = true;
-        light2D.shadowIntensity       = 0.70f;
-
-        // TorchLight runtime flicker — Perlin noise on intensity + radius
-        lightGO.AddComponent<TorchLight>();
-    }
-
-    private static void SpawnEnemy(Vector3 pos, Transform parent,
-        Sprite sprite, RuntimeAnimatorController controller)
-    {
-        if (sprite == null) return;
-
-        var go = new GameObject("Enemy_" + sprite.name);
-        go.transform.SetParent(parent);
-        go.transform.position = pos;
-
-        var sr = go.AddComponent<SpriteRenderer>();
-        sr.sprite = sprite;
-        sr.sortingOrder = 8;
-
-        var rb = go.AddComponent<Rigidbody2D>();
-        rb.bodyType = RigidbodyType2D.Dynamic;
-        rb.gravityScale = 0f;
-        rb.freezeRotation = true;
-        rb.collisionDetectionMode = CollisionDetectionMode2D.Continuous;
-
-        var col = go.AddComponent<BoxCollider2D>();
-        col.size = new Vector2(0.7f, 0.7f);
-
-        // AddComponent<Enemy> triggers RequireComponent to auto-inject Animator.
-        // GetComponent then retrieves that exact Animator instance to assign the controller.
-        go.AddComponent<Enemy>();
-        var anim = go.GetComponent<Animator>();
-        if (anim != null && controller != null) anim.runtimeAnimatorController = controller;
-    }
-
-    private static void SpawnSpike(Vector3 pos, Transform parent,
-        Object[] aseAssets, RuntimeAnimatorController controller)
-    {
-        var go = new GameObject("Spike");
-        go.transform.SetParent(parent);
-        go.transform.position = pos;
-
-        var sr = go.AddComponent<SpriteRenderer>();
-        sr.sortingOrder = 3;
-        var firstSprite = aseAssets?.OfType<Sprite>().FirstOrDefault();
-        if (firstSprite != null) sr.sprite = firstSprite;
-
-        var col = go.AddComponent<BoxCollider2D>();
-        col.isTrigger = true;
-        col.size = new Vector2(0.8f, 0.3f);
-
-        var anim = go.AddComponent<Animator>();
-        if (controller != null) anim.runtimeAnimatorController = controller;
-    }
-
-    private static void SpawnProp(Vector3 pos, Transform parent, Sprite sprite)
-    {
-        var go = new GameObject("Prop_" + sprite.name);
-        go.transform.SetParent(parent);
-        go.transform.position = pos;
-
-        var sr = go.AddComponent<SpriteRenderer>();
-        sr.sprite = sprite;
-        sr.sortingOrder = 5;
-    }
-
-    private static void SpawnCoin(Vector3 pos, Transform parent,
-        Object[] aseAssets, RuntimeAnimatorController controller)
-    {
-        if (aseAssets == null || aseAssets.Length == 0) return;
-
-        var go = new GameObject("Coin");
-        go.transform.SetParent(parent);
-        go.transform.position = pos;
-
-        var sr = go.AddComponent<SpriteRenderer>();
-        sr.sortingOrder = 6;
-        var firstSprite = aseAssets.OfType<Sprite>().FirstOrDefault();
-        if (firstSprite != null) sr.sprite = firstSprite;
-
-        // CircleCollider2D before Coin — Coin requires CircleCollider2D
-        var col = go.AddComponent<CircleCollider2D>();
-        col.isTrigger = true;
-        col.radius = 0.3f;
-
-        // Animator before Coin in case we add RequireComponent later
-        var anim = go.AddComponent<Animator>();
-        if (controller != null) anim.runtimeAnimatorController = controller;
-
-        go.AddComponent<Coin>();
-    }
-
-    // ═════════════════════════════════════════════════════════════════════════
-    //  Lighting
-    // ═════════════════════════════════════════════════════════════════════════
-
-    private static void SetupLighting(Transform parent)
-    {
-        // Global Light 2D — dark dungeon ambient.
-        // GiLight2D will add the bright warm patches from torch sprites.
-        // Keep this very dim: GI provides the beautiful fill light.
-        var existing = Object.FindObjectsByType<Light2D>(FindObjectsInactive.Include)
-            .FirstOrDefault(l => l.lightType == Light2D.LightType.Global);
-
-        Light2D gl;
-        if (existing != null)
-        {
-            gl = existing;
-        }
-        else
-        {
-            var glGO = new GameObject("Global Light 2D");
-            glGO.transform.SetParent(parent);
-            gl = glGO.AddComponent<Light2D>();
-            gl.lightType = Light2D.LightType.Global;
-        }
-
-        gl.intensity = 0.10f; // dark dungeon — GiLight2D + torch halos add warmth on top
-        gl.color     = new Color(0.12f, 0.09f, 0.06f); // deep warm-shadow base (not cold blue)
-        // Note: DungeonLightingSetup.Setup() is called after this to handle
-        // the full GiLight2D renderer feature + GiLightVol volume injection.
-    }
-
-    // ═════════════════════════════════════════════════════════════════════════
-    //  Animator Controller Builders
-    // ═════════════════════════════════════════════════════════════════════════
-
-    /// <summary>Builds (or reuses) the Hero controller with Idle + Walk blend tree.</summary>
     private static RuntimeAnimatorController BuildHeroController(Object[] aseAssets)
     {
         const string path = "Assets/HeroGenerated.controller";
@@ -601,10 +721,8 @@ public class GenerateTutorialRoom : EditorWindow
         var walk = sm.AddState("Walk");
 
         var clips = aseAssets?.OfType<AnimationClip>().ToArray() ?? new AnimationClip[0];
-        idle.motion = clips.FirstOrDefault(c => c.name.ToLower().Contains("idle"))
-                   ?? clips.FirstOrDefault();
-        walk.motion = clips.FirstOrDefault(c => c.name.ToLower().Contains("walk") || c.name.ToLower().Contains("run"))
-                   ?? clips.LastOrDefault();
+        idle.motion = clips.FirstOrDefault(c => c.name.ToLower().Contains("idle")) ?? clips.FirstOrDefault();
+        walk.motion = clips.FirstOrDefault(c => c.name.ToLower().Contains("walk") || c.name.ToLower().Contains("run")) ?? clips.LastOrDefault();
 
         AddTransition(idle, walk, "Speed", AnimatorConditionMode.Greater, 0.01f);
         AddTransition(walk, idle, "Speed", AnimatorConditionMode.Less,    0.01f);
@@ -614,7 +732,6 @@ public class GenerateTutorialRoom : EditorWindow
         return ctrl;
     }
 
-    /// <summary>Builds (or reuses) a simple looping single-state controller.</summary>
     private static RuntimeAnimatorController BuildSimpleLoopController(Object[] aseAssets, string savePath)
     {
         var existing = AssetDatabase.LoadAssetAtPath<AnimatorController>(savePath);
@@ -632,7 +749,23 @@ public class GenerateTutorialRoom : EditorWindow
         return ctrl;
     }
 
-    /// <summary>Builds the Spikes controller: Idle retracted → Extend → Retract loop.</summary>
+    private static RuntimeAnimatorController BuildSpinLoopController(Object[] aseAssets, string savePath)
+    {
+        var existing = AssetDatabase.LoadAssetAtPath<AnimatorController>(savePath);
+        if (existing != null) return existing;
+
+        var ctrl = AnimatorController.CreateAnimatorControllerAtPath(savePath);
+        var sm   = ctrl.layers[0].stateMachine;
+        var spin = sm.AddState("Spin");
+
+        var clips = aseAssets?.OfType<AnimationClip>().ToArray() ?? new AnimationClip[0];
+        if (clips.Length > 0) spin.motion = clips[0];
+
+        sm.defaultState = spin;
+        AssetDatabase.SaveAssets();
+        return ctrl;
+    }
+
     private static RuntimeAnimatorController BuildSpikesController(Object[] aseAssets, string savePath)
     {
         var existing = AssetDatabase.LoadAssetAtPath<AnimatorController>(savePath);
@@ -648,19 +781,17 @@ public class GenerateTutorialRoom : EditorWindow
         if (clips.Length >= 1) idle.motion   = clips[0];
         if (clips.Length >= 2) extend.motion = clips[1];
 
-        // Auto-loop: idle → extend with exit time, extend → idle with exit time
         var t1 = idle.AddTransition(extend);
-        t1.hasExitTime = true; t1.exitTime = 2.5f; t1.duration = 0f;
+        t1.hasExitTime = true; t1.exitTime = 2.2f; t1.duration = 0.05f;
 
         var t2 = extend.AddTransition(idle);
-        t2.hasExitTime = true; t2.exitTime = 1f; t2.duration = 0f;
+        t2.hasExitTime = true; t2.exitTime = 0.9f; t2.duration = 0.05f;
 
         sm.defaultState = idle;
         AssetDatabase.SaveAssets();
         return ctrl;
     }
 
-    /// <summary>Builds the Enemy controller with Speed, Hit, Die params.</summary>
     private static RuntimeAnimatorController BuildEnemyController(Object[] aseAssets, string savePath)
     {
         var existing = AssetDatabase.LoadAssetAtPath<AnimatorController>(savePath);
@@ -689,7 +820,6 @@ public class GenerateTutorialRoom : EditorWindow
         AddTransition(idle, walk, "Speed", AnimatorConditionMode.Greater, 0.01f);
         AddTransition(walk, idle, "Speed", AnimatorConditionMode.Less,    0.01f);
 
-        // Hit from any state
         var anyHit = sm.AddAnyStateTransition(hit);
         anyHit.AddCondition(AnimatorConditionMode.If, 0, "Hit");
         anyHit.hasExitTime = false; anyHit.duration = 0f;
@@ -697,7 +827,6 @@ public class GenerateTutorialRoom : EditorWindow
         var hitBack = hit.AddTransition(idle);
         hitBack.hasExitTime = true; hitBack.exitTime = 1f; hitBack.duration = 0f;
 
-        // Die from any state
         var anyDie = sm.AddAnyStateTransition(die);
         anyDie.AddCondition(AnimatorConditionMode.If, 0, "Die");
         anyDie.hasExitTime = false; anyDie.duration = 0f;
@@ -706,10 +835,6 @@ public class GenerateTutorialRoom : EditorWindow
         AssetDatabase.SaveAssets();
         return ctrl;
     }
-
-    // ═════════════════════════════════════════════════════════════════════════
-    //  Tilemap + GameObject helpers
-    // ═════════════════════════════════════════════════════════════════════════
 
     private static Tilemap AddTilemap(GameObject gridParent, string name, int sortingOrder, Material mat)
     {
@@ -729,18 +854,13 @@ public class GenerateTutorialRoom : EditorWindow
         return go.AddComponent<T>();
     }
 
-    // ═════════════════════════════════════════════════════════════════════════
-    //  Animator helpers
-    // ═════════════════════════════════════════════════════════════════════════
-
     private static void EnsureParam(AnimatorController ctrl, string name, AnimatorControllerParameterType type)
     {
         if (ctrl.parameters.Any(p => p.name == name)) return;
         ctrl.AddParameter(name, type);
     }
 
-    private static void AddTransition(AnimatorState from, AnimatorState to,
-        string param, AnimatorConditionMode mode, float threshold)
+    private static void AddTransition(AnimatorState from, AnimatorState to, string param, AnimatorConditionMode mode, float threshold)
     {
         var t = from.AddTransition(to);
         t.AddCondition(mode, threshold, param);
@@ -748,41 +868,15 @@ public class GenerateTutorialRoom : EditorWindow
         t.duration = 0f;
     }
 
-    // ═════════════════════════════════════════════════════════════════════════
-    //  Misc helpers
-    // ═════════════════════════════════════════════════════════════════════════
+    private static T Load<T>(string path) where T : Object => AssetDatabase.LoadAssetAtPath<T>(path);
 
-    private static T Load<T>(string path) where T : Object
-        => AssetDatabase.LoadAssetAtPath<T>(path);
+    private static Sprite FindSprite(Sprite[] arr, string name) => arr.FirstOrDefault(s => s.name == name);
 
-    private static Sprite FindSprite(Sprite[] arr, string name)
-        => arr.FirstOrDefault(s => s.name == name);
-
-    private static bool InBounds(int x, int y, int w, int h)
-        => x >= 0 && x < w && y >= 0 && y < h;
+    private static bool InBounds(int x, int y, int w, int h) => x >= 0 && x < w && y >= 0 && y < h;
 
     private static void SafeSet(char[,] map, int x, int y, char c)
     {
         if (InBounds(x, y, map.GetLength(0), map.GetLength(1)) && map[x, y] == ' ')
             map[x, y] = c;
-    }
-
-    private static void TrySet(char[,] map, int x, int y, char c, HashSet<Vector2Int> used)
-    {
-        if (!InBounds(x, y, map.GetLength(0), map.GetLength(1))) return;
-        if (map[x, y] != '.') return;
-        var v = new Vector2Int(x, y);
-        if (used.Contains(v)) return;
-        map[x, y] = c;
-        used.Add(v);
-    }
-
-    private static void Shuffle<T>(System.Random rng, T[] arr)
-    {
-        for (int i = arr.Length - 1; i > 0; i--)
-        {
-            int j = rng.Next(i + 1);
-            (arr[i], arr[j]) = (arr[j], arr[i]);
-        }
     }
 }

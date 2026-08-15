@@ -10,9 +10,11 @@
 *.controller   text eol=lf
 *.overrideController text eol=lf
 *.playable     text eol=lf
+*.scenetemplate text eol=lf
 
-# C# source
+# C# source & Editor scripts
 *.cs           text eol=lf
+*.cs.meta      text eol=lf
 
 # Shaders
 *.hlsl         text eol=lf
@@ -22,25 +24,55 @@
 *.cginc        text eol=lf
 *.glsl         text eol=lf
 
-# Binary assets — never touch line endings
-*.png    binary
-*.jpg    binary
-*.jpeg   binary
-*.gif    binary
-*.bmp    binary
-*.tga    binary
-*.tiff   binary
-*.psd    binary
-*.webp   binary
-*.fbx    binary
-*.obj    binary
-*.wav    binary
-*.mp3    binary
-*.ogg    binary
-*.mp4    binary
-*.dll    binary
-*.so     binary
-*.pdb    binary
-*.ttf    binary
-*.otf    binary
-*.unitypackage binary
+# Git LFS Tracked Binary Assets
+# Textures & Images
+*.png          filter=lfs diff=lfs merge=lfs -text
+*.jpg          filter=lfs diff=lfs merge=lfs -text
+*.jpeg         filter=lfs diff=lfs merge=lfs -text
+*.gif          filter=lfs diff=lfs merge=lfs -text
+*.bmp          filter=lfs diff=lfs merge=lfs -text
+*.tga          filter=lfs diff=lfs merge=lfs -text
+*.tiff         filter=lfs diff=lfs merge=lfs -text
+*.psd          filter=lfs diff=lfs merge=lfs -text
+*.ase          filter=lfs diff=lfs merge=lfs -text
+*.aseprite     filter=lfs diff=lfs merge=lfs -text
+*.webp         filter=lfs diff=lfs merge=lfs -text
+*.exr          filter=lfs diff=lfs merge=lfs -text
+
+# 3D Models & Meshes
+*.fbx          filter=lfs diff=lfs merge=lfs -text
+*.obj          filter=lfs diff=lfs merge=lfs -text
+*.blend        filter=lfs diff=lfs merge=lfs -text
+*.dae          filter=lfs diff=lfs merge=lfs -text
+*.3ds          filter=lfs diff=lfs merge=lfs -text
+
+# Audio Files
+*.wav          filter=lfs diff=lfs merge=lfs -text
+*.mp3          filter=lfs diff=lfs merge=lfs -text
+*.ogg          filter=lfs diff=lfs merge=lfs -text
+*.flac         filter=lfs diff=lfs merge=lfs -text
+*.aif          filter=lfs diff=lfs merge=lfs -text
+*.aiff         filter=lfs diff=lfs merge=lfs -text
+
+# Video Files
+*.mp4          filter=lfs diff=lfs merge=lfs -text
+*.mov          filter=lfs diff=lfs merge=lfs -text
+*.avi          filter=lfs diff=lfs merge=lfs -text
+
+# Compiled Binaries & Libraries
+*.dll          filter=lfs diff=lfs merge=lfs -text
+*.so           filter=lfs diff=lfs merge=lfs -text
+*.dylib        filter=lfs diff=lfs merge=lfs -text
+*.pdb          filter=lfs diff=lfs merge=lfs -text
+
+# Fonts
+*.ttf          filter=lfs diff=lfs merge=lfs -text
+*.otf          filter=lfs diff=lfs merge=lfs -text
+
+# Documents & Archives
+*.pdf          filter=lfs diff=lfs merge=lfs -text
+*.zip          filter=lfs diff=lfs merge=lfs -text
+*.tar          filter=lfs diff=lfs merge=lfs -text
+*.gz           filter=lfs diff=lfs merge=lfs -text
+*.7z           filter=lfs diff=lfs merge=lfs -text
+*.unitypackage filter=lfs diff=lfs merge=lfs -text

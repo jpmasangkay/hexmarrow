@@ -97,7 +97,7 @@ MonoBehaviour:
   _intensity:
     Range: {x: 0, y: 3}
     Value: 0.3
-  _distance: 4
+  _distance: 4.5
   _aspect: 0
   _steps: 4
   _distOffset:
